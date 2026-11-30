@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
-import { loadEnv } from "./config/env";
+import { type Env, loadEnv } from "./config/env";
 import { createDb } from "./db/client";
 import { syncRuns } from "./db/schema";
 import { logger } from "./lib/logger";
@@ -14,8 +14,8 @@ import { relationsRoutes } from "./routes/relations";
 import { syncRoutes } from "./routes/sync";
 import { unlinkedRoutes } from "./routes/unlinked";
 
-export function createApp(opts?: { dbPath?: string }) {
-  const env = loadEnv();
+export function createApp(opts?: { dbPath?: string; env?: Env }) {
+  const env = opts?.env ?? loadEnv();
   const db = createDb(opts?.dbPath ?? "./data/overtide.db");
 
   // Crash recovery: any sync_run left in 'running' state is from a crashed

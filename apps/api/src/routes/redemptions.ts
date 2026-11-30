@@ -16,11 +16,17 @@ import { issueRelations, issues, redemptionOperations, timeEntries } from "../db
 import { AppError, ok } from "../lib/envelope";
 import { logger } from "../lib/logger";
 import { computeFIFO } from "../matching/fifo";
+import {
+  type TimeEntryPlan,
+  buildTimeEntryComment,
+  hasMatchingTimeEntry,
+  planTimeEntries,
+} from "../redemptions/time-entry-plan";
 import { RedmineClient } from "../redmine/client";
 import { RedmineEndpoints } from "../redmine/endpoints";
 
 const EPSILON = 1e-6;
-type TePlan = { spentOn: string; earningId: number; hours: number };
+type TePlan = TimeEntryPlan;
 
 export function redemptionsRoutes(deps: { db: Db; env: Env }) {
   const r = new Hono();
@@ -481,64 +487,4 @@ function parseStoredRedemptionRequest(raw: string): CreateRedemptionRequest {
       `stored redemption request is invalid: ${(e as Error).message}`,
     );
   }
-}
-
-function formatHours(h: number): string {
-  return Number.isInteger(h) ? String(h) : String(h);
-}
-
-function buildTimeEntryComment(
-  plan: TePlan,
-  earningsById: Map<number, EarningForDescription>,
-): string {
-  return `Odbiór ${formatHours(plan.hours)}h z #${plan.earningId} (${earningsById.get(plan.earningId)?.subject ?? "brak danych"})`;
-}
-
-function hasMatchingTimeEntry(
-  existing: Array<{
-    hours: number;
-    activityId: number;
-    spentOn: string;
-    comments: string | null;
-  }>,
-  plan: TePlan,
-  activityId: number,
-  comments: string,
-): boolean {
-  return existing.some(
-    (te) =>
-      te.activityId === activityId &&
-      te.spentOn === plan.spentOn &&
-      te.comments === comments &&
-      Math.abs(te.hours - plan.hours) < EPSILON,
-  );
-}
-
-/**
- * Spread the allocations across days proportionally to each allocation's share
- * of total hours. Per day, the last allocation absorbs any rounding drift so
- * the sum equals the day's hours exactly. Per allocation, summing across days
- * lands within 0.01h of the requested hours — same tolerance Redmine uses for
- * its own decimal-hour displays.
- */
-function planTimeEntries(
-  daySchedule: Array<{ date: string; hours: number }>,
-  allocations: Array<{ earningId: number; hours: number }>,
-  totalHours: number,
-): Array<{ spentOn: string; earningId: number; hours: number }> {
-  const plans: Array<{ spentOn: string; earningId: number; hours: number }> = [];
-  for (const day of daySchedule) {
-    if (day.hours <= 0) continue;
-    let dayRemaining = day.hours;
-    for (let i = 0; i < allocations.length; i += 1) {
-      const a = allocations[i]!;
-      const isLast = i === allocations.length - 1;
-      const raw = isLast ? dayRemaining : (a.hours / totalHours) * day.hours;
-      const rounded = Math.round(raw * 100) / 100;
-      if (rounded <= 0) continue;
-      plans.push({ spentOn: day.date, earningId: a.earningId, hours: rounded });
-      dayRemaining = Math.round((dayRemaining - rounded) * 100) / 100;
-    }
-  }
-  return plans;
 }
