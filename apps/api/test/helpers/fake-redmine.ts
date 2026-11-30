@@ -90,23 +90,28 @@ export function startFakeRedmine() {
   let nextIssueId = 900_000;
   let nextTimeEntryId = 800_000;
   let nextRelationId = 700_000;
+  let requestCount = 0;
 
   const server = setupServer(
     // Real Redmine's API-key auth: a request without the key gets a 401; with it, the next handler answers.
-    http.all(`${FAKE_URL}/*`, ({ request }) =>
-      request.headers.get("x-redmine-api-key") === FAKE_API_KEY
+    http.all(`${FAKE_URL}/*`, ({ request }) => {
+      requestCount += 1;
+      return request.headers.get("x-redmine-api-key") === FAKE_API_KEY
         ? undefined
-        : HttpResponse.json({}, { status: 401 }),
-    ),
+        : HttpResponse.json({}, { status: 401 });
+    }),
     http.get(`${FAKE_URL}/users/current.json`, () => HttpResponse.json({ user: USER })),
     http.get(`${FAKE_URL}/time_entries.json`, ({ request }) => {
       const url = new URL(request.url);
       const offset = Number(url.searchParams.get("offset") ?? 0);
       const limit = Number(url.searchParams.get("limit") ?? 100);
-      const page = timeEntries.slice(offset, offset + limit);
+      // Like Redmine, `from` keeps entries spent on that day or later.
+      const from = url.searchParams.get("from");
+      const matching = from ? timeEntries.filter((te) => te.spent_on >= from) : timeEntries;
+      const page = matching.slice(offset, offset + limit);
       return HttpResponse.json({
         time_entries: page,
-        total_count: timeEntries.length,
+        total_count: matching.length,
         offset,
         limit,
       });
@@ -187,8 +192,9 @@ export function startFakeRedmine() {
 
   return {
     received,
-    /** An earning: an issue with `hours` of overtime logged on it. */
+    /** An earning: an issue with `hours` of overtime logged on it today, so an incremental sync sees it. */
     addEarning(id: number, subject: string, hours: number) {
+      const now = new Date().toISOString();
       issues.set(id, {
         id,
         project: { id: 1, name: "P" },
@@ -205,11 +211,15 @@ export function startFakeRedmine() {
         issue: { id },
         hours,
         activity: OVERTIME_ACTIVITY,
-        spent_on: "2026-04-15",
+        spent_on: now.slice(0, 10),
         comments: null,
-        created_on: "2026-04-15T00:00:00Z",
-        updated_on: "2026-04-15T00:00:00Z",
+        created_on: now,
+        updated_on: now,
       });
+    },
+    /** How many requests the app has sent to Redmine so far. */
+    requestCount() {
+      return requestCount;
     },
     failTimeEntriesFor(earningId: number) {
       failingTimeEntriesFor.add(earningId);

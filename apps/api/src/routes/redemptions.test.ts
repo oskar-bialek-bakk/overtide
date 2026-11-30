@@ -366,6 +366,7 @@ describe("POST /api/redemptions/operations/:id/retry", () => {
     await app.request(`/api/redemptions/operations/${retryableOperationId}/retry`, {
       method: "POST",
     });
+    const requestsBefore = app.redmine.requestCount();
 
     const response = await app.request(
       `/api/redemptions/operations/${retryableOperationId}/retry`,
@@ -382,6 +383,8 @@ describe("POST /api/redemptions/operations/:id/retry", () => {
       },
     });
     expect(app.redmine.timeEntriesSentTo(issueId)).toHaveLength(1);
+    // A completed operation answers from its saved state, without asking Redmine anything.
+    expect(app.redmine.requestCount()).toBe(requestsBefore);
   });
 
   it("400: an id that is not a number", async () => {
