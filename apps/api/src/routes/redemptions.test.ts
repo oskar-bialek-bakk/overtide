@@ -296,6 +296,50 @@ describe("POST /api/redemptions/operations/:id/retry", () => {
     expect((await readIssue(issueId)).timeEntries.map((te) => te.hours)).toEqual([4]);
   });
 
+  it("200: one of two time entries had already gone through", async () => {
+    await syncEarnings(app, [
+      { id: 2401, subject: "Przeszedł", hours: 8 },
+      { id: 2402, subject: "Odrzucony", hours: 8 },
+    ]);
+    app.redmine.failTimeEntriesFor(2402);
+    const created = await app.request("/api/redemptions/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        startDate: "2026-05-04",
+        endDate: "2026-05-04",
+        totalHours: 8,
+        allocations: [
+          { earningId: 2401, hours: 4 },
+          { earningId: 2402, hours: 4 },
+        ],
+      }),
+    });
+    const { data } = (await created.json()) as {
+      data: { issueId: number; retryableOperationId: number };
+    };
+    app.redmine.recoverTimeEntriesFor(2402);
+
+    const response = await app.request(
+      `/api/redemptions/operations/${data.retryableOperationId}/retry`,
+      { method: "POST" },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      data: {
+        id: data.retryableOperationId,
+        status: "success",
+        retriedTimeEntries: 1,
+        retriedRelations: 0,
+      },
+    });
+    expect(app.redmine.timeEntriesSentTo(data.issueId).map((te) => te.comments)).toEqual([
+      "Odbiór 4h z #2401 (Przeszedł)",
+      "Odbiór 4h z #2402 (Odrzucony)",
+    ]);
+  });
+
   it("200: Redmine still refusing the time entry", async () => {
     const { retryableOperationId } = await createPartialRedemption(2201);
 

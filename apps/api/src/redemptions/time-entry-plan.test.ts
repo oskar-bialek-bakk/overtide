@@ -37,6 +37,20 @@ describe("planTimeEntries", () => {
     ]);
   });
 
+  it("three equal shares of one hour", () => {
+    const schedule = [{ date: "2026-05-04", hours: 1 }];
+    const allocations = [
+      { earningId: 1, hours: 1 },
+      { earningId: 2, hours: 1 },
+      { earningId: 3, hours: 1 },
+    ];
+    expect(planTimeEntries(schedule, allocations, 3)).toEqual([
+      { spentOn: "2026-05-04", earningId: 1, hours: 0.33 },
+      { spentOn: "2026-05-04", earningId: 2, hours: 0.33 },
+      { spentOn: "2026-05-04", earningId: 3, hours: 0.34 },
+    ]);
+  });
+
   it("an allocation whose share rounds to zero", () => {
     const schedule = [{ date: "2026-05-04", hours: 0.01 }];
     const allocations = [
