@@ -33,6 +33,8 @@ export type Env = {
   syncFrom?: string;
   port: number;
   logLevel: string;
+  /** Wait before each Redmine retry, per attempt. Production uses the client's default; tests shorten it. */
+  redmineRetryBackoffMs?: readonly number[];
 };
 
 export function loadEnv(

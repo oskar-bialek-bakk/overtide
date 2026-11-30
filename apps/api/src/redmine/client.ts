@@ -56,7 +56,7 @@ export class RedmineClient {
         }
         if (res.status === 429 || res.status >= 500) {
           if (attempt < MAX_ATTEMPTS) {
-            await sleep(backoffMs(attempt));
+            await sleep(this.backoffMs(attempt));
             continue;
           }
           throw new RedmineError(
@@ -75,7 +75,7 @@ export class RedmineClient {
         if (e instanceof RedmineError && e.code === "REDMINE_AUTH_FAILED") throw e;
         if (e instanceof Error && e.name === "TimeoutError") {
           if (attempt < MAX_ATTEMPTS) {
-            await sleep(backoffMs(attempt));
+            await sleep(this.backoffMs(attempt));
             continue;
           }
           throw new RedmineError("REDMINE_TIMEOUT", 0, url, "15s exceeded after 3 attempts");
@@ -86,11 +86,14 @@ export class RedmineClient {
     }
     throw lastErr;
   }
+
+  private backoffMs(attempt: number): number {
+    const schedule = this.env.redmineRetryBackoffMs ?? DEFAULT_BACKOFF_MS;
+    return schedule[attempt - 1] ?? schedule[schedule.length - 1] ?? 0;
+  }
 }
 
-function backoffMs(attempt: number) {
-  return [250, 1000, 4000][attempt - 1] ?? 4000;
-}
+const DEFAULT_BACKOFF_MS: readonly number[] = [250, 1000, 4000];
 function sleep(ms: number) {
   return new Promise<void>((r) => setTimeout(r, ms));
 }
