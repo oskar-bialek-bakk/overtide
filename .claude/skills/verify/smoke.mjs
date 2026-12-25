@@ -1,34 +1,37 @@
-import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
-const API_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../../apps/api");
 const TRACKER = 12;
 const OVERTIME = 8;
 const OFFICE = 9;
+const PROJECT = 3;
+const KEY = "klucz-testowy";
+const FROM = "2026-01-01";
 const USER = { id: 7, login: "test", firstname: "Osoba", lastname: "Testowa" };
 const STAMP = "2026-04-15T10:00:00Z";
+const LIMIT_MS = 60_000;
 
-const issue = (id, subject, trackerId, relations = []) => ({
+const issue = (id, subject, trackerId, extra = {}) => ({
   id,
-  project: { id: 3, name: "Projekt testowy" },
+  project: { id: PROJECT, name: "Projekt testowy" },
   tracker: { id: trackerId, name: trackerId === TRACKER ? "Odbiór nadgodzin" : "Dev" },
   status: { id: 1, name: "Nowy", is_closed: false },
   author: { id: USER.id },
   subject,
   created_on: STAMP,
   updated_on: STAMP,
-  relations,
+  relations: [],
+  ...extra,
 });
-const entry = (id, issueId, hours, activityId, spentOn) => ({
+const entry = (id, issueId, hours, activityId, spentOn, comments = "") => ({
   id,
   user: { id: USER.id },
   issue: { id: issueId },
   hours,
   activity: { id: activityId, name: activityId === OVERTIME ? "Nadgodziny" : "W biurze" },
   spent_on: spentOn,
-  comments: "",
+  comments,
   created_on: STAMP,
   updated_on: STAMP,
 });
@@ -36,9 +39,9 @@ const entry = (id, issueId, hours, activityId, spentOn) => ({
 const relation = { id: 501, issue_id: 1001, issue_to_id: 2001, relation_type: "relates" };
 const issues = new Map(
   [
-    issue(1001, "Nadgodziny A", 1, [relation]),
+    issue(1001, "Nadgodziny A", 1, { relations: [relation] }),
     issue(1002, "Nadgodziny B", 1),
-    issue(2001, "Odbiór nadgodzin OT 20.04", TRACKER, [relation]),
+    issue(2001, "Odbiór nadgodzin OT 20.04", TRACKER, { relations: [relation] }),
   ].map((i) => [i.id, i]),
 );
 const entries = [
@@ -47,7 +50,76 @@ const entries = [
   entry(3, 2001, 5, OFFICE, "2026-04-20"),
 ];
 const writes = [];
+const rejected = [];
 let nextId = 9000;
+
+const GET = {
+  "/users/current.json": () => ({ user: USER }),
+  "/time_entries.json": (q) => {
+    if (q.get("user_id") !== String(USER.id) || !/^\d{4}-\d\d-\d\d$/.test(q.get("from") ?? "")) {
+      return null;
+    }
+    const offset = Number(q.get("offset"));
+    const limit = Number(q.get("limit"));
+    const found = entries.filter((e) => e.spent_on >= q.get("from"));
+    return {
+      time_entries: found.slice(offset, offset + limit),
+      total_count: found.length,
+      offset,
+      limit,
+    };
+  },
+  "/issues.json": (q) => {
+    if (q.get("status_id") !== "*" || q.get("include") !== "relations") return null;
+    const ids = (q.get("issue_id") ?? "").split(",").map(Number);
+    const found = ids.map((id) => issues.get(id)).filter(Boolean);
+    return { issues: found, total_count: found.length };
+  },
+};
+
+const POST = [
+  [
+    /^\/issues\.json$/,
+    ({ issue: i }) => {
+      const created = issue((nextId += 1), i.subject, i.tracker_id, {
+        project: { id: i.project_id, name: "Projekt testowy" },
+        assigned_to: { id: i.assigned_to_id },
+        start_date: i.start_date,
+        due_date: i.due_date,
+      });
+      issues.set(created.id, created);
+      return { issue: created };
+    },
+  ],
+  [
+    /^\/time_entries\.json$/,
+    ({ time_entry: t }) => {
+      if (!issues.has(t.issue_id)) return null;
+      const created = entry(
+        (nextId += 1),
+        t.issue_id,
+        t.hours,
+        t.activity_id,
+        t.spent_on,
+        t.comments,
+      );
+      entries.push(created);
+      return { time_entry: created };
+    },
+  ],
+  [
+    /^\/issues\/(\d+)\/relations\.json$/,
+    ({ relation: r }, [, from]) => {
+      const source = issues.get(Number(from));
+      const target = issues.get(r.issue_to_id);
+      if (!source || !target) return null;
+      const created = { id: (nextId += 1), issue_id: source.id, ...r };
+      source.relations.push(created);
+      target.relations.push(created);
+      return { relation: created };
+    },
+  ],
+];
 
 const redmine = createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
@@ -57,88 +129,51 @@ const redmine = createServer(async (req, res) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   };
-  if (req.method === "GET") {
-    if (url.pathname === "/users/current.json") return send(200, { user: USER });
-    if (url.pathname === "/time_entries.json") {
-      const offset = Number(url.searchParams.get("offset") ?? 0);
-      const limit = Number(url.searchParams.get("limit") ?? 100);
-      const page = entries.slice(offset, offset + limit);
-      return send(200, { time_entries: page, total_count: entries.length, offset, limit });
+  let answer = null;
+  if (req.headers["x-redmine-api-key"] === KEY) {
+    if (req.method === "GET") answer = GET[url.pathname]?.(url.searchParams) ?? null;
+    if (req.method === "POST") {
+      const body = JSON.parse(raw);
+      writes.push({ path: url.pathname, body });
+      const route = POST.find(([pattern]) => pattern.test(url.pathname));
+      answer = route?.[1](body, route[0].exec(url.pathname)) ?? null;
     }
-    if (url.pathname === "/issues.json") {
-      const ids = (url.searchParams.get("issue_id") ?? "").split(",").map(Number);
-      const found = ids.map((id) => issues.get(id)).filter(Boolean);
-      return send(200, { issues: found, total_count: found.length });
-    }
-    return send(404, {});
   }
-  const body = JSON.parse(raw || "{}");
-  writes.push(`${req.method} ${url.pathname}`);
-  nextId += 1;
-  if (url.pathname === "/issues.json") {
-    const created = issue(nextId, body.issue.subject, body.issue.tracker_id);
-    issues.set(created.id, created);
-    return send(201, { issue: created });
-  }
-  if (url.pathname === "/time_entries.json") {
-    const t = body.time_entry;
-    const created = entry(nextId, t.issue_id, t.hours, t.activity_id, t.spent_on);
-    entries.push(created);
-    return send(201, { time_entry: created });
-  }
-  const from = /^\/issues\/(\d+)\/relations\.json$/.exec(url.pathname);
-  if (from) {
-    const created = {
-      id: nextId,
-      issue_id: Number(from[1]),
-      issue_to_id: body.relation.issue_to_id,
-      relation_type: "relates",
-    };
-    issues.get(created.issue_id)?.relations.push(created);
-    issues.get(created.issue_to_id)?.relations.push(created);
-    return send(201, { relation: created });
-  }
-  return send(404, {});
+  if (answer) return send(req.method === "GET" ? 200 : 201, answer);
+  rejected.push(`${req.method} ${req.url}`);
+  return send(422, { errors: ["żądanie spoza kontraktu atrapy"] });
 });
-
-const listen = (server) =>
-  new Promise((done) => server.listen(0, "127.0.0.1", () => done(server.address().port)));
-const freePort = async () => {
-  const probe = createServer();
-  const port = await listen(probe);
-  await new Promise((done) => probe.close(done));
-  return port;
-};
 
 let failures = 0;
 const check = (name, actual, expected) => {
-  const ok = JSON.stringify(actual) === JSON.stringify(expected);
+  const ok = isDeepStrictEqual(actual, expected);
   if (!ok) failures += 1;
-  const wanted = ok ? "" : `, oczekiwane ${JSON.stringify(expected)}`;
-  console.log(`${ok ? "OK  " : "BŁĄD"} ${name}: ${JSON.stringify(actual)}${wanted}`);
+  const detail = ok ? "" : `\n  jest:       ${JSON.stringify(actual)}`;
+  const wanted = ok ? "" : `\n  oczekiwane: ${JSON.stringify(expected)}`;
+  console.log(`${ok ? "OK  " : "BŁĄD"} ${name}${detail}${wanted}`);
 };
 
-const redminePort = await listen(redmine);
-const port = await freePort();
-const base = `http://127.0.0.1:${port}/api`;
-const api = spawn(process.execPath, ["src/index.ts"], {
-  cwd: API_DIR,
-  stdio: ["ignore", "ignore", "inherit"],
-  env: {
-    ...process.env,
-    DB_PATH: ":memory:",
-    PORT: String(port),
-    REDMINE_URL: `http://127.0.0.1:${redminePort}`,
-    REDMINE_API_KEY: "klucz-testowy",
-    REDMINE_TRACKER_REDEMPTION_ID: String(TRACKER),
-    REDMINE_ACTIVITY_OVERTIME_ID: String(OVERTIME),
-    REDMINE_VACATIONS_PROJECT_ID: "3",
-    REDMINE_REDEMPTION_ACTIVITY_ID: String(OFFICE),
-    REDMINE_SYNC_FROM: "2026-01-01",
-    USER_INITIALS: "OT",
-    LOG_LEVEL: "error",
-  },
+const deadline = setTimeout(() => {
+  console.error(`BŁĄD scenariusz trwa dłużej niż ${LIMIT_MS / 1000} s`);
+  process.exit(1);
+}, LIMIT_MS);
+
+await new Promise((done) => redmine.listen(0, "127.0.0.1", done));
+for (const name of Object.keys(process.env)) if (name.startsWith("REDMINE_")) delete process.env[name];
+Object.assign(process.env, {
+  REDMINE_URL: `http://127.0.0.1:${redmine.address().port}`,
+  REDMINE_API_KEY: KEY,
+  REDMINE_TRACKER_REDEMPTION_ID: String(TRACKER),
+  REDMINE_ACTIVITY_OVERTIME_ID: String(OVERTIME),
+  REDMINE_VACATIONS_PROJECT_ID: String(PROJECT),
+  REDMINE_REDEMPTION_ACTIVITY_ID: String(OFFICE),
+  REDMINE_SYNC_FROM: FROM,
+  USER_INITIALS: "OT",
+  LOG_LEVEL: "error",
 });
+process.chdir(fileURLToPath(new URL("../../../apps/api", import.meta.url)));
+const { createApp } = await import("../../../apps/api/src/app.ts");
+const { app, env } = createApp({ dbPath: ":memory:" });
 
 const call = async (path, body) => {
   const init =
@@ -149,7 +184,7 @@ const call = async (path, body) => {
           headers: { "content-type": "application/json" },
           body: JSON.stringify(body),
         };
-  const res = await fetch(`${base}${path}`, init);
+  const res = await app.request(`/api${path}`, init);
   return { status: res.status, body: await res.json() };
 };
 const totals = async () => (await call("/balance")).body.data;
@@ -163,41 +198,71 @@ const redemption = (hours) => ({
     { date: "2026-05-05", hours: hours / 2 },
   ],
 });
+const comment = "Odbiór 1h z #1002 (Nadgodziny B)";
+const timeEntry = (day) => ({
+  path: "/time_entries.json",
+  body: {
+    time_entry: {
+      issue_id: 9001,
+      hours: 1,
+      activity_id: OFFICE,
+      spent_on: day,
+      comments: comment,
+    },
+  },
+});
+const EXPECTED_WRITES = [
+  {
+    path: "/issues.json",
+    body: {
+      issue: {
+        project_id: PROJECT,
+        tracker_id: TRACKER,
+        subject: "Odbiór nadgodzin OT 04-05.05",
+        description: "Odbiór 2h z #1002 (Nadgodziny B)",
+        assigned_to_id: USER.id,
+        start_date: "2026-05-04",
+        due_date: "2026-05-05",
+      },
+    },
+  },
+  timeEntry("2026-05-04"),
+  timeEntry("2026-05-05"),
+  {
+    path: "/issues/1002/relations.json",
+    body: { relation: { issue_to_id: 9001, relation_type: "relates" } },
+  },
+];
 
 try {
-  let up = false;
-  for (let i = 0; i < 50 && !up; i += 1) {
-    up = await fetch(`${base}/health`).then(
-      (r) => r.ok,
-      () => false,
-    );
-    if (!up) await new Promise((r) => setTimeout(r, 200));
+  if (new URL(env.redmineUrl).port !== String(redmine.address().port)) {
+    throw new Error("API nie używa atrapy Redmine, przerywam przed pierwszym żądaniem");
   }
-  if (!up) throw new Error("API nie wstało w 10 s");
   check("synchronizacja", (await call("/sync", {})).status, 200);
   const before = { earned: 12, redeemed: 5, available: 7, unlinkedHours: 0 };
   check("saldo po synchronizacji", await totals(), before);
   check("synchronizacja nic nie zapisuje w Redmine", writes, []);
   const tooMuch = await call("/redemptions/create", redemption(6));
-  check("odbiór ponad pozostałe godziny odrzucony", tooMuch.status >= 400, true);
+  check(
+    "odbiór ponad pozostałe godziny odrzucony z właściwym kodem",
+    [tooMuch.status, tooMuch.body.error?.code],
+    [400, "INSUFFICIENT_REMAINING"],
+  );
   check("odrzucony odbiór nic nie zapisuje", writes, []);
   const created = await call("/redemptions/create", redemption(2));
   check("odbiór 2 h utworzony", [created.status, created.body.data?.warning ?? null], [201, null]);
-  check("zapisy w atrapie Redmine", writes, [
-    "POST /issues.json",
-    "POST /time_entries.json",
-    "POST /time_entries.json",
-    "POST /issues/1002/relations.json",
-  ]);
+  check("pełna treść zapisów w Redmine", writes, EXPECTED_WRITES);
   const after = { earned: 12, redeemed: 7, available: 5, unlinkedHours: 0 };
   check("saldo po odbiorze", await totals(), after);
   check("ponowna synchronizacja", (await call("/sync", {})).status, 200);
   check("saldo bez zmian po ponownej synchronizacji", await totals(), after);
+  check("ponowna synchronizacja nic nie zapisuje", writes, EXPECTED_WRITES);
+  check("żadne żądanie nie wyszło poza kontrakt atrapy", rejected, []);
 } catch (err) {
   failures += 1;
-  console.error(`BŁĄD ${err.message}`);
+  console.error(`BŁĄD ${err.stack}`);
 } finally {
-  api.kill();
+  clearTimeout(deadline);
   redmine.close();
 }
 console.log(failures ? `NIE PRZESZŁO: ${failures}` : "PRZESZŁO");

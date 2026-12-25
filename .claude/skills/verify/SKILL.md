@@ -24,6 +24,7 @@ Polecenia są niezależne, uruchom je równolegle:
 (cd apps/api && bun test)
 (cd packages/shared && bun test)
 (cd apps/web && bunx vitest run)
+(cd apps/web && bunx tsc --noEmit)
 bun run typecheck
 bun run lint
 ```
@@ -34,7 +35,7 @@ bun run lint
 bun .claude/skills/verify/smoke.mjs
 ```
 
-Skrypt uruchamia prawdziwe API na bazie w pamięci i wolnych portach, z atrapą Redmine zamiast prawdziwej instancji. Synchronizuje dane, liczy saldo, próbuje odebrać za dużo godzin, tworzy poprawny odbiór, sprawdza zapisy, które dotarły do atrapy, i ponawia synchronizację.
+Skrypt uruchamia prawdziwe API we własnym procesie, na bazie w pamięci i bez portu, z atrapą Redmine zamiast prawdziwej instancji. Atrapa odrzuca każde żądanie, którego nie zna. Skrypt synchronizuje dane, liczy saldo, próbuje odebrać za dużo godzin, tworzy poprawny odbiór, sprawdza zapisy, które dotarły do atrapy, i ponawia synchronizację.
 
 Przy zmianie reguł salda albo odbiorów dopisz do skryptu przypadek, który przed zmianą dawał inny wynik.
 
@@ -61,4 +62,4 @@ Liczba testów w każdym pakiecie, wynik typów i lintu, wynik `smoke.mjs` i Pla
 
 ## Na czym sprawdzono ten przepis
 
-2026-12-25, Windows 11, commit `53055e0` (ostatnia zmiana: testy odbiorów nadgodzin): API 96 z 96, shared 33 z 33, web 6 z 6, typy i lint bez błędów, `smoke.mjs` 10 z 10 kontroli, Playwright 5 z 5 w 55 s.
+2026-12-25, Windows 11, commit `53055e0` (ostatnia zmiana: testy odbiorów nadgodzin): API 96 z 96, shared 33 z 33, web 6 z 6, typy i lint bez błędów, `smoke.mjs` 12 z 12 kontroli, Playwright 5 z 5 w 55 s.
