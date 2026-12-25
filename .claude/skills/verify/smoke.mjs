@@ -11,6 +11,9 @@ const FROM = "2026-01-01";
 const USER = { id: 7, login: "test", firstname: "Osoba", lastname: "Testowa" };
 const STAMP = "2026-04-15T10:00:00Z";
 const LIMIT_MS = 60_000;
+const TODAY = Date.parse("2026-04-22T10:00:00Z");
+const DAY = /^\d{4}-\d\d-\d\d$/;
+const NUMBER = /^\d+$/;
 
 const issue = (id, subject, trackerId, extra = {}) => ({
   id,
@@ -53,12 +56,15 @@ const writes = [];
 const rejected = [];
 let nextId = 9000;
 
+const matches = (q, contract) =>
+  [...q.keys()].length === Object.keys(contract).length &&
+  Object.entries(contract).every(([name, pattern]) => pattern.test(q.get(name) ?? ""));
+
 const GET = {
-  "/users/current.json": () => ({ user: USER }),
+  "/users/current.json": (q) => (matches(q, {}) ? { user: USER } : null),
   "/time_entries.json": (q) => {
-    if (q.get("user_id") !== String(USER.id) || !/^\d{4}-\d\d-\d\d$/.test(q.get("from") ?? "")) {
-      return null;
-    }
+    const contract = { user_id: new RegExp(`^${USER.id}$`), from: DAY, limit: /^100$/, offset: NUMBER };
+    if (!matches(q, contract)) return null;
     const offset = Number(q.get("offset"));
     const limit = Number(q.get("limit"));
     const found = entries.filter((e) => e.spent_on >= q.get("from"));
@@ -70,8 +76,9 @@ const GET = {
     };
   },
   "/issues.json": (q) => {
-    if (q.get("status_id") !== "*" || q.get("include") !== "relations") return null;
-    const ids = (q.get("issue_id") ?? "").split(",").map(Number);
+    const contract = { issue_id: /^\d+(,\d+){0,49}$/, status_id: /^\*$/, include: /^relations$/, limit: /^100$/ };
+    if (!matches(q, contract)) return null;
+    const ids = q.get("issue_id").split(",").map(Number);
     const found = ids.map((id) => issues.get(id)).filter(Boolean);
     return { issues: found, total_count: found.length };
   },
@@ -136,7 +143,7 @@ const redmine = createServer(async (req, res) => {
       const body = JSON.parse(raw);
       writes.push({ path: url.pathname, body });
       const route = POST.find(([pattern]) => pattern.test(url.pathname));
-      answer = route?.[1](body, route[0].exec(url.pathname)) ?? null;
+      answer = url.search ? null : (route?.[1](body, route[0].exec(url.pathname)) ?? null);
     }
   }
   if (answer) return send(req.method === "GET" ? 200 : 201, answer);
@@ -171,6 +178,16 @@ Object.assign(process.env, {
   USER_INITIALS: "OT",
   LOG_LEVEL: "error",
 });
+const RealDate = Date;
+const shift = TODAY - RealDate.now();
+globalThis.Date = class extends RealDate {
+  constructor(...args) {
+    super(...(args.length ? args : [RealDate.now() + shift]));
+  }
+  static now() {
+    return RealDate.now() + shift;
+  }
+};
 process.chdir(fileURLToPath(new URL("../../../apps/api", import.meta.url)));
 const { createApp } = await import("../../../apps/api/src/app.ts");
 const { app, env } = createApp({ dbPath: ":memory:" });
@@ -186,6 +203,11 @@ const call = async (path, body) => {
         };
   const res = await app.request(`/api${path}`, init);
   return { status: res.status, body: await res.json() };
+};
+const sync = async () => {
+  const { status, body } = await call("/sync", {});
+  const r = body.data ?? {};
+  return { status, issues: r.issuesUpserted, entries: r.timeEntriesUpserted, relations: r.relationsUpserted };
 };
 const totals = async () => (await call("/balance")).body.data;
 const redemption = (hours) => ({
@@ -238,7 +260,8 @@ try {
   if (new URL(env.redmineUrl).port !== String(redmine.address().port)) {
     throw new Error("API nie używa atrapy Redmine, przerywam przed pierwszym żądaniem");
   }
-  check("synchronizacja", (await call("/sync", {})).status, 200);
+  const first = await sync();
+  check("synchronizacja: zgłoszenia, wpisy, relacje", first, { status: 200, issues: 3, entries: 3, relations: 2 });
   const before = { earned: 12, redeemed: 5, available: 7, unlinkedHours: 0 };
   check("saldo po synchronizacji", await totals(), before);
   check("synchronizacja nic nie zapisuje w Redmine", writes, []);
@@ -254,7 +277,8 @@ try {
   check("pełna treść zapisów w Redmine", writes, EXPECTED_WRITES);
   const after = { earned: 12, redeemed: 7, available: 5, unlinkedHours: 0 };
   check("saldo po odbiorze", await totals(), after);
-  check("ponowna synchronizacja", (await call("/sync", {})).status, 200);
+  const second = await sync();
+  check("ponowna synchronizacja przetwarza te same dane", second, { status: 200, issues: 4, entries: 5, relations: 4 });
   check("saldo bez zmian po ponownej synchronizacji", await totals(), after);
   check("ponowna synchronizacja nic nie zapisuje", writes, EXPECTED_WRITES);
   check("żadne żądanie nie wyszło poza kontrakt atrapy", rejected, []);

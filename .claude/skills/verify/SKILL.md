@@ -35,7 +35,7 @@ bun run lint
 bun .claude/skills/verify/smoke.mjs
 ```
 
-Skrypt uruchamia prawdziwe API we własnym procesie, na bazie w pamięci i bez portu, z atrapą Redmine zamiast prawdziwej instancji. Atrapa odrzuca każde żądanie, którego nie zna. Skrypt synchronizuje dane, liczy saldo, próbuje odebrać za dużo godzin, tworzy poprawny odbiór, sprawdza zapisy, które dotarły do atrapy, i ponawia synchronizację.
+Skrypt uruchamia prawdziwe API we własnym procesie, na bazie w pamięci i bez portu, z atrapą Redmine zamiast prawdziwej instancji. Atrapa odrzuca każde żądanie, którego nie zna. Skrypt synchronizuje dane, liczy saldo, próbuje odebrać za dużo godzin, tworzy poprawny odbiór, sprawdza zapisy, które dotarły do atrapy, i ponawia synchronizację tych samych danych. Zegar scenariusza stoi na 22.04.2026.
 
 Przy zmianie reguł salda albo odbiorów dopisz do skryptu przypadek, który przed zmianą dawał inny wynik.
 
