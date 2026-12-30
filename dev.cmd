@@ -2,9 +2,9 @@
 REM Start Overtide api + web in two separate cmd windows.
 REM Kills any leftover bun/node first so a stale vite worker doesn't grab the port.
 REM Usage:
-REM   dev.cmd              — kill stragglers, start both
-REM   dev.cmd --no-reset   — skip the kill step
-REM   dev.cmd --kill       — only kill, don't start
+REM   dev.cmd              - kill stragglers, start both
+REM   dev.cmd --no-reset   - skip the kill step
+REM   dev.cmd --kill       - only kill, don't start
 
 setlocal
 
@@ -29,10 +29,10 @@ if "%DO_START%"=="0" (
 )
 
 echo [dev] starting api on :8787 ...
-start "overtide-api" cmd /k "cd /d %~dp0 && bun --filter @overtide/api dev"
+start "overtide-api" conhost.exe cmd /k "cd /d %~dp0 && bun --filter @overtide/api dev"
 
 echo [dev] starting web on :5173 ...
-start "overtide-web" cmd /k "cd /d %~dp0 && bun --filter @overtide/web dev"
+start "overtide-web" conhost.exe cmd /k "cd /d %~dp0 && bun --filter @overtide/web dev"
 
 echo.
 echo [dev] both windows launched.
